@@ -22,7 +22,6 @@ import PyPDF2
 import shutil
 import inspect
 import difflib
-import warnings
 import platform
 import requests
 import subprocess
@@ -34,8 +33,6 @@ from tqdm import tqdm
 from PIL import Image
 from docx import Document
 from docx.shared import Pt, Cm
-import argostranslate.package
-import argostranslate.translate
 from urllib.parse import unquote
 from sklearn.cluster import KMeans
 from typing import Union, Tuple, Optional, List, Dict, Text
@@ -377,6 +374,10 @@ class TextEditing:
             method_name = inspect.currentframe().f_code.co_name  # 获取方法名
             raise ValueError(f"\033[95mIn {method_name} of {class_name}\033[0m, "
                              f"The variable text should be assigned a value and be a string.")
+
+        # 只在翻译时加载 Argos，PDF / Word 功能不依赖翻译模型。
+        import argostranslate.package
+        import argostranslate.translate
 
         # 检查更新
         if update:
@@ -874,9 +875,6 @@ class PDF:
 
         :return pdf_text_dict: (dict) 读取的 PDF 文件的内容 {filename: extracted text}
         """
-
-        # 忽略过时的代码警告
-        warnings.simplefilter("ignore", FutureWarning)
 
         # 如果未指定路径，使用类属性
         if pdf_path is None:

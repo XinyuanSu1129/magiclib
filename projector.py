@@ -27,7 +27,6 @@ import json
 import shutil
 import inspect
 import chardet
-import pytesseract
 import pandas as pd
 import numpy as np
 import seaborn as sns
@@ -37,7 +36,6 @@ from docx import Document
 from PIL import Image, ImageEnhance
 from openpyxl.styles import Alignment
 from tqdm import tqdm
-from tabulate import tabulate
 from scipy.signal import find_peaks
 from prettytable import PrettyTable
 from typing import Union, Tuple, Optional, List, Dict
@@ -2320,6 +2318,10 @@ class Mapping(Keyword):
         image_dic = copy.deepcopy(self.image_dic)
 
         element_dic = {}
+        # OCR 和文字表格仅用于元素含量识别，不影响 XRD / Raman 等其他实验流程。
+        import pytesseract
+        from tabulate import tabulate
+
         for title, target_figures in image_dic.items():
 
             # 第四部分：识别元素含量

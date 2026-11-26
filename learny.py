@@ -23,7 +23,6 @@ import pandas as pd
 import seaborn as sns
 import matplotlib.pyplot as plt
 from scipy.signal import savgol_filter
-from sklearn.ensemble import RandomForestClassifier
 from sklearn.preprocessing import LabelEncoder, label_binarize
 from sklearn.metrics import confusion_matrix, classification_report, roc_curve, auc
 # 模型
@@ -73,7 +72,7 @@ class Preprocessor:
         """
 
         # 检查 csv_path
-        if csv_path is not None and not csv_path.lower().endswith(".csv"):
+        if csv_path is not None and not os.fspath(csv_path).lower().endswith(".csv"):
             class_name = self.__class__.__name__  # 获取类名
             method_name = inspect.currentframe().f_code.co_name  # 获取方法名
             raise ValueError(f"\033[95mIn {method_name} of {class_name}\033[0m, "
@@ -96,29 +95,51 @@ class Preprocessor:
         self.X = None
         self.feature_names = None
 
-        # 只有在 self.data_dic 为 None 且 self.csv_path 有值的情况下会读取 CSV 文件
-        if self.data_dic is None and self.csv_path:
+        # 字典优先；复制映射，预处理结果不写回调用者的字典。
+        if self.data_dic is not None:
+            self.data_dic = self.data_dic.copy()
+            if self.data_dic:
+                self._set_spectral_source(next(iter(self.data_dic)))
+        elif self.csv_path is not None:
             self.read_csv()
 
-    # 读取 CSV 文件
+    def _spectral_input(self, target_key):
+        """第一列为标签，其余列按浮点读取；保留原表的行索引和波长列名。"""
+        if not self.data_dic:
+            raise ValueError("未提供光谱数据，请传入 csv_path 或 data_dic")
+        key = next(iter(self.data_dic)) if target_key is None else target_key
+        frame = self.data_dic[key]
+        if not isinstance(frame, pd.DataFrame) or frame.empty or frame.shape[1] < 2:
+            raise ValueError(f"{key}: 光谱表必须至少有一行、一个标签列和一个数值列")
+        try:
+            values = frame.iloc[:, 1:].to_numpy(dtype=float)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{key}: 标签列之后的光谱列必须是数值") from exc
+        if not np.isfinite(values).all():
+            raise ValueError(f"{key}: 光谱中存在缺失值或无穷值，请先清理原数据")
+        return frame, values
+
+    def _set_spectral_source(self, key):
+        frame, values = self._spectral_input(key)
+        self.title = key
+        self.data_df = frame
+        self.labels = frame.iloc[:, 0]
+        self.X = values
+        self.feature_names = frame.columns[1:]
+
     def read_csv(self):
-        """
-        私有方法，初始化时读取 CSV 文件
-        """
+        """读取 CSV，并初始化光谱数据和标签。"""
+        if self.csv_path is None:
+            raise ValueError("未提供 CSV 文件路径")
+        title = os.path.splitext(os.path.basename(self.csv_path))[0]
+        self.data_dic = {title: pd.read_csv(self.csv_path)}
+        self._set_spectral_source(title)
 
-        # 保存文件名（不带路径）
-        self.title = os.path.splitext(os.path.basename(self.csv_path))[0]
-
-        # 读取 CSV 文件
-        self.data_df = pd.read_csv(self.csv_path)
-        self.labels = self.data_df.iloc[:, 0]  # 第一列作为标签
-        self.X = self.data_df.iloc[:, 1:].values  # 后续列作为光谱数据
-        self.feature_names = self.data_df.columns[1:]  # 特征名称
-
-        # 初始化 data_dic，原始数据 key 为 self.title， value 为 DataFrame
-        self.data_dic = {self.title: self.data_df}
-
-        return None
+    @staticmethod
+    def _spectral_result(frame, values):
+        """按原始行索引恢复标签，避免用默认整数索引对齐后把标签变成空值。"""
+        features = pd.DataFrame(values, index=frame.index, columns=frame.columns[1:])
+        return pd.concat([frame.iloc[:, :1], features], axis=1)
 
     # 保存至 Excel
     def save_to_excel(self, data_df: pd.DataFrame, suffix: str = ""):
@@ -132,7 +153,7 @@ class Preprocessor:
         if self.save_path is None:
             return  # 不保存
 
-        base_name = os.path.splitext(self.title)[0]  # 去掉 .csv
+        base_name = str(self.title)  # 读入时已去掉 CSV 后缀，保留标题中的其他点号
         file_name = base_name + suffix
         full_file_path = os.path.join(self.save_path, file_name + ".xlsx")
 
@@ -162,18 +183,10 @@ class Preprocessor:
         :return: result (dict) key = 方法名, value = 处理后的 DataFrame
         """
 
-        if target_key is None:
-            key = next(iter(self.data_dic))  # 取第一个 key
-        else:
-            key = target_key
-
-        X = self.data_dic[key].iloc[:, 1:].values
-        labels = self.data_dic[key].iloc[:, 0]
-        feature_names = self.data_dic[key].columns[1:]
+        frame, X = self._spectral_input(target_key)
 
         X_sg = savgol_filter(X, window_length=window_length, polyorder=polyorder, deriv=deriv, axis=1)
-        df_sg = pd.DataFrame(X_sg, columns=feature_names)
-        df_sg.insert(0, self.data_df.columns[0], labels)
+        df_sg = self._spectral_result(frame, X_sg)
 
         if not save_key:  # 生成 key
             key = "sg_smooth" if deriv == 0 else f"sg_smooth_{deriv}_derivative"
@@ -199,20 +212,17 @@ class Preprocessor:
         :return: result (dict) key = 方法名, value = 处理后的 DataFrame
         """
 
-        if target_key is None:
-            key = next(iter(self.data_dic))  # 取第一个 key
-        else:
-            key = target_key
+        frame, X = self._spectral_input(target_key)
 
-        X = self.data_dic[key].iloc[:, 1:].values
-        labels = self.data_dic[key].iloc[:, 0]
-        feature_names = self.data_dic[key].columns[1:]
-
+        # SNV 使用样本标准差（ddof=1），单点或平坦光谱无法标准化。
+        if X.shape[1] < 2:
+            raise ValueError("SNV 至少需要两个光谱点")
         mean = np.mean(X, axis=1, keepdims=True)
         std = np.std(X, axis=1, ddof=1, keepdims=True)
+        if np.any(np.ptp(X, axis=1) == 0) or np.any(std == 0):
+            raise ValueError("SNV 无法处理标准差为零的光谱")
         X_snv = (X - mean) / std
-        df_snv = pd.DataFrame(X_snv, columns=feature_names)
-        df_snv.insert(0, self.data_df.columns[0], labels)
+        df_snv = self._spectral_result(frame, X_snv)
 
         if not save_key:  # 生成 key
             key = "snv"
@@ -238,24 +248,22 @@ class Preprocessor:
         :return: result (dict) key = 方法名, value = 处理后的 DataFrame
         """
 
-        if target_key is None:
-            key = next(iter(self.data_dic))  # 取第一个 key
-        else:
-            key = target_key
+        frame, X = self._spectral_input(target_key)
 
-        X = self.data_dic[key].iloc[:, 1:].values
-        labels = self.data_dic[key].iloc[:, 0]
-        feature_names = self.data_dic[key].columns[1:]
-
+        # MSC：对每条光谱拟合同一条均值参考谱，再扣除截距并除以斜率。
+        # 输入已转浮点，避免整数表在校正时截断小数。
         ref = np.mean(X, axis=0)
-        X_msc = np.zeros_like(X)
-        for i in range(X.shape[0]):
-            fit = np.polyfit(ref, X[i, :], 1, full=True)
-            slope, intercept = fit[0][0], fit[0][1]
-            X_msc[i, :] = (X[i, :] - intercept) / slope
-
-        df_msc = pd.DataFrame(X_msc, columns=feature_names)
-        df_msc.insert(0, self.data_df.columns[0], labels)
+        ref_centered = ref - ref.mean()
+        ref_ss = ref_centered @ ref_centered
+        if np.ptp(ref) == 0 or ref_ss == 0:
+            raise ValueError("MSC 无法对平坦的参考谱拟合斜率")
+        means = X.mean(axis=1, keepdims=True)
+        slopes = ((X - means) @ ref_centered) / ref_ss
+        if np.any(np.abs(slopes) <= np.finfo(float).eps):
+            raise ValueError("MSC 无法校正拟合斜率接近零的光谱")
+        # 先减每条谱的均值再相除，与扣除回归截距等价，数值上避免构造大截距。
+        X_msc = (X - means) / slopes[:, None] + ref.mean()
+        df_msc = self._spectral_result(frame, X_msc)
 
         if not save_key:  # 生成 key
             key = 'msc'
@@ -1043,7 +1051,7 @@ class ML_C_Operate(general.Manager, Preprocessor, MLBase):
                              f"at least one parameter in csv_path or data_dic must be provided!")
 
         # 检查 csv_path
-        if csv_path is not None and not csv_path.lower().endswith(".csv"):
+        if csv_path is not None and not os.fspath(csv_path).lower().endswith(".csv"):
             class_name = self.__class__.__name__  # 获取类名
             method_name = inspect.currentframe().f_code.co_name  # 获取方法名
             raise ValueError(f"\033[95mIn {method_name} of {class_name}\033[0m, "

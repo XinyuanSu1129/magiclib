@@ -19,12 +19,9 @@ import copy
 import time
 import joypy
 import inspect
-import rasterio
-import warnings
 import numpy as np
 import pandas as pd
 import seaborn as sns
-import geopandas as gpd
 from pathlib import Path
 import matplotlib.cm as cm
 import scipy.stats as stats
@@ -34,7 +31,6 @@ from scipy.optimize import curve_fit
 from scipy.stats import gaussian_kde
 import scipy.cluster.hierarchy as sch
 from mpl_toolkits.axes_grid1 import make_axes_locatable
-from scipy.optimize import OptimizeWarning
 from typing import Union, Optional, List, Dict, Callable, Tuple
 from matplotlib.cm import ScalarMappable
 from matplotlib import pyplot as plt
@@ -57,14 +53,6 @@ from sklearn.linear_model import Ridge
 from sklearn.linear_model import Lasso
 from sklearn.linear_model import ElasticNet
 from sklearn.tree import DecisionTreeRegressor
-
-
-# 忽略警告  Plotter.plot_2d_histogram
-warnings.filterwarnings(action="ignore", category=UserWarning, message=r"set_ticklabels\(\) should only be used "
-                                                                       r"with a fixed number of ticks, i.e. "
-                                                                       r"after set_ticks\(\) or using a FixedLocator\.")
-# 忽略 OptimizeWarning
-warnings.filterwarnings(action="ignore", category=OptimizeWarning)
 
 
 """ 统计学分析 """
@@ -3114,6 +3102,9 @@ class Plotter(general.Manager):
             raise ValueError(f"\033[95mIn {method_name} of {class_name}\033[0m, "
                              f"Please enter 'x_range'.")
 
+        # 普通函数、lambda 和可调用对象都可以绘图；保存时使用稳定的默认文件名。
+        function_name = getattr(function, '__name__', type(function).__name__)
+        title = 'plot_function'
         x = np.linspace(x_range[0], x_range[1], 1000)
         y = function(x)
 
@@ -3122,7 +3113,7 @@ class Plotter(general.Manager):
                  color='red',
                  linestyle='-',
                  linewidth=3,
-                 label=f'f(x) = {function.__name__}(x)')
+                 label=f'f(x) = {function_name}(x)')
 
         # 背景
         if background_color is not None:
@@ -3771,6 +3762,10 @@ class Plotter(general.Manager):
         :return: None
         """
 
+        # GIS 依赖仅在绘制地图时加载，不影响普通统计图。
+        import geopandas as gpd
+        import rasterio
+
         # 当 save_path == True 时，沿用 self.save_path 的设置，此项为默认项
         if save_path is True:
             save_path = self.save_path
@@ -3784,7 +3779,7 @@ class Plotter(general.Manager):
         if map_path is None:
             BASE = Path("/Users/sumiaomiao/Downloads/DataBase/MapData")
         else:
-            BASE = map_path
+            BASE = Path(map_path)
 
         # 数据路径
         if map_tif is None:

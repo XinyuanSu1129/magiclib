@@ -4,14 +4,6 @@ __version__ = '6.3.15'
 __all__ = ['general', 'grapher', 'projector', 'performer', 'potter', 'author', 'generator', 'learny', 'inspector']
 
 
-# Import warning
-import warnings
-
-# Ignore warnings (unavoidable warnings due to version issues)
-warnings.filterwarnings(action="ignore", message=".*is_categorical_dtype is deprecated.*")
-warnings.filterwarnings(action="ignore", message="The behavior of DataFrame concatenation with empty or "
-                                                 "all-NA entries is deprecated.*")
-
 # Function
 r"""
 MAGIC

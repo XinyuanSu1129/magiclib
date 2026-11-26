@@ -38,12 +38,9 @@ import urllib.parse
 from PIL import Image
 from io import BytesIO
 from pathlib import Path
-import simpleaudio as sa
 from pandas import DataFrame
 from zoneinfo import ZoneInfo
 from abc import abstractmethod
-from pydub import AudioSegment
-from pydub.playback import play
 import matplotlib.pyplot as plt
 from typing import List, Dict, Any
 from datetime import datetime, timezone
@@ -717,26 +714,26 @@ class Tools:
         audio_bytes = response.content
         self.voice = audio_bytes
 
-        # 用 pydub 读取 MP3
-        audio = AudioSegment.from_file(BytesIO(audio_bytes), format="mp3")
+        # 仅播放时才解码 MP3；只保存时直接写入服务返回的原始字节。
+        system = platform.system()
+        played = play_obj and system != "Darwin"
+        if played:
+            from pydub import AudioSegment
 
-        # 播放
-        if play_obj:
-            system = platform.system()
+            audio = AudioSegment.from_file(BytesIO(audio_bytes), format="mp3")
+            if system == "Windows":
+                import simpleaudio as sa
 
-            if system == "Windows":  # Windows 使用 simpleaudio
-                play_obj = sa.play_buffer(
+                playback = sa.play_buffer(
                     audio.raw_data,
                     num_channels=audio.channels,
                     bytes_per_sample=audio.sample_width,
-                    sample_rate=audio.frame_rate
+                    sample_rate=audio.frame_rate,
                 )
-                play_obj.wait_done()
+                playback.wait_done()
+            else:
+                from pydub.playback import play
 
-            elif system == "Darwin":  # macOS
-                pass
-
-            else:  # 其他系统也用 pydub.play
                 play(audio)
 
         # 保存音频
@@ -751,14 +748,17 @@ class Tools:
                 full_file_path = os.path.join(save_path, file_name)
                 count += 1
 
-            # 保存 Base64 图片
+            # 保存服务返回的音频字节；状态只描述实际完成的操作。
             with open(full_file_path, "wb") as f:
-                f.write(response.content)
+                f.write(audio_bytes)
 
-            status = f'The voice has been played and saved in {save_path}. Continue the conversation'
+            action = "played and saved" if played else "saved"
+            status = f"The voice has been {action} in {save_path}. Continue the conversation."
 
-        else:  # 如果 save_path 的值为 None
+        elif played:
             status = "The voice has finished playing. Continue the conversation."
+        else:
+            status = "Automatic audio playback is not supported on macOS."
 
         print(f'\033[90m[{status}]\033[0m\n')
 
@@ -1807,7 +1807,7 @@ class AI:
                                 result = self.tool_methods[func_name](**args)
                             else:
                                 result = f"Unknown tool: {func_name}"
-                        except json.JSONDecodeError:  # JSON 输入格式错误，AI 的问题
+                        except json.JSONDecodeError as e:  # 保留解析错误供上层诊断
                             print(f'{self.system_remind}[The JSON format of the input Tool is incorrect.]'
                                   f'{self.end_style}')
                             result = f"The tool cannot be executed {func_name}: {str(e)}"
@@ -2266,7 +2266,7 @@ class AI:
                                     result = self.tool_methods[func_name](**args)
                                 else:
                                     result = f"Unknown tool: {func_name}"
-                            except json.JSONDecodeError:  # JSON 输入格式错误，AI 的问题
+                            except json.JSONDecodeError as e:  # 保留解析错误供上层诊断
                                 print(f'{self.system_remind}[The JSON format of the input Tool is incorrect.]'
                                       f'{self.end_style}')
                                 result = f"The tool cannot be executed {func_name}: {str(e)}"
@@ -2643,7 +2643,7 @@ class AI:
                             result = self.tool_methods[func_name](**args)
                         else:
                             result = f"Unknown tool: {func_name}"
-                    except json.JSONDecodeError:  # JSON 输入格式错误，AI 的问题
+                    except json.JSONDecodeError as e:  # 保留解析错误供上层诊断
                         print(f'{self.system_remind}[The JSON format of the input Tool is incorrect.]'
                               f'{self.end_style}')
                         result = f"The tool cannot be executed {func_name}: {str(e)}"
@@ -4663,21 +4663,11 @@ class Assist(AI):
         # 查看状态码
         self.response_status = self.response.status_code
 
-        # 判断请求是否成功
+        # HTTP 失败应直接报出状态码，不能继续把错误响应当作修订结果解析。
         if self.response_status != 200:
-            # 抛出错误
-            if raise_error:
-                message = AI.status_code_messages.get(self.response_status, "Unknown Error")
-                class_name = self.__class__.__name__  # 获取类名
-                method_name = inspect.currentframe().f_code.co_name  # 获取方法名
-                raise HTTPError(f"\033[95mIn {method_name} of {class_name}\033[0m, "
-                                f"request failed! status_code: {self.response_status} ({message})")
-
-            # 改为打印信息
-            else:
-                message = AI.status_code_messages.get(self.response_status, "Unknown Error")  # 未知错误
-                print(f"{self.system_remark_color}[{self.show_name}]{self.end_style} "
-                      f"\033[31mRequest failed!\033[0m status_code: {self.response_status} ({message})")
+            message = AI.status_code_messages.get(self.response_status, "Unknown Error")
+            raise HTTPError(f"revise_manuscript: status_code={self.response_status} ({message})",
+                            response=self.response)
 
         # 解析返回参数
         response_dict = self.response.json()

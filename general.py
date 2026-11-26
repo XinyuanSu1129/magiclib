@@ -27,6 +27,7 @@ import pandas as pd
 import seaborn as sns
 from PIL import Image
 from io import StringIO
+from pathlib import Path
 import scipy.stats as stats
 from pandas import DataFrame
 from scipy.stats import norm
@@ -512,7 +513,7 @@ class Function:
             plt.title('Normal Distribution')
             plt.grid(True)
             plt.show()
-            time.sleep(self.interval_time)  # 让程序休息一段时间，防止绘图过快导致程序崩溃
+            time.sleep(interval_time)  # 静态方法使用模块级绘图间隔
 
         # 将 numpy 数组转换为列表
         point_normal_list = point_normal_array.tolist()
@@ -559,7 +560,7 @@ class Function:
             plt.legend()
             plt.grid(True)
             plt.show()
-            time.sleep(self.interval_time)  # 让程序休息一段时间，防止绘图过快导致程序崩溃
+            time.sleep(interval_time)  # 静态方法使用模块级绘图间隔
 
         return std
 
@@ -600,7 +601,7 @@ class Function:
             plt.legend()
             plt.grid(True)
             plt.show()
-            time.sleep(self.interval_time)  # 让程序休息一段时间，防止绘图过快导致程序崩溃
+            time.sleep(interval_time)  # 静态方法使用模块级绘图间隔
 
         return probability
 
@@ -979,14 +980,14 @@ class Function:
 
         # 检查 source_path 是否为文件夹
         if not os.path.isdir(source_path):
-            class_name = self.__class__.__name__  # 获取类名
+            class_name = Function.__name__  # 静态方法没有 self
             method_name = inspect.currentframe().f_code.co_name  # 获取方法名
             raise ValueError(f"\033[95mIn {method_name} of {class_name}\033[0m, "
                              f"source path '{source_path}' must be a directory.")
 
         # 检查 target_path 是否为文件夹
         if not os.path.isdir(target_path):
-            class_name = self.__class__.__name__  # 获取类名
+            class_name = Function.__name__  # 静态方法没有 self
             method_name = inspect.currentframe().f_code.co_name  # 获取方法名
             raise ValueError(f"\033[95mIn {method_name} of {class_name}\033[0m, "
                              f"destination path '{target_path}' must be a directory.")
@@ -2876,6 +2877,74 @@ class Manager(Optimizer):
         # 10 realize_data()
         self.realized_dic = None  # (dict) value 为真实后的 DataFrame 数据
 
+    @staticmethod
+    def _reader_option(value, configured, default=None):
+        """显式参数优先；False 和 0 都是有效设置，不能用 or 回退。"""
+        if value is not None:
+            return value
+        return configured if configured is not None else default
+
+    @staticmethod
+    def _input_files(path, suffix, file_pattern, source):
+        """单文件直接读取；只在目录模式按文件名匹配正则。"""
+        if path is None:
+            raise ValueError(f"{source}: 未提供文件或目录路径")
+        path = Path(path).absolute()
+        if path.is_file() and path.suffix.lower() == suffix:
+            return [path]
+        if path.is_dir():
+            pattern = re.compile(file_pattern)
+            return [p for p in path.iterdir()
+                    if p.suffix.lower() == suffix and p.is_file() and pattern.search(p.name)]
+        raise ValueError(f"{source}: 无效的 {suffix} 文件或目录：{path}")
+
+    def _format_read_table(self, data_df, path, x_label, y_label, delete_nan, swap_column, increasing_order):
+        """统一 TXT 和 Excel 的空值清理、列类型转换与位置排序。"""
+        if delete_nan:
+            data_df = data_df.dropna(how='all').dropna(axis=1, how='all')
+
+        labels = data_df.columns.tolist()
+        if (not labels and x_label is not None) or (len(labels) < 2 and (y_label is not None or swap_column)):
+            raise ValueError(f"{path}: 数据列不足，无法设置坐标列或交换前两列")
+        if x_label is not None:
+            labels[0] = x_label
+        if y_label is not None:
+            labels[1] = y_label
+
+        # 按列位置转换，避免列名相同或交换时覆盖另一列。能整列转浮点才转换，否则保留文本。
+        columns = []
+        for i, label in enumerate(labels):
+            column = data_df.iloc[:, i]
+            if label != self.Category_Index:
+                try:
+                    columns.append(column.astype(float))
+                    continue
+                except (TypeError, ValueError):
+                    pass
+            columns.append(column.astype(str))
+        if columns:
+            data_df = pd.concat(columns, axis=1)
+            data_df.columns = labels
+
+        # 交换整列（标题随数据一起移动），保留旧版的坐标列命名规则。
+        if swap_column:
+            data_df = data_df.iloc[:, [1, 0, *range(2, len(labels))]]
+        if increasing_order is not None:
+            if not -len(labels) <= increasing_order < len(labels):
+                raise ValueError(f"{path}: 排序列索引超出范围：{increasing_order}")
+            # 用位置确定排序列；即使有同名列也不歧义。
+            order = data_df.iloc[:, increasing_order].reset_index(drop=True).sort_values().index
+            data_df = data_df.iloc[order].reset_index(drop=True)
+        return data_df
+
+    def _store_read_data(self, attribute, new_data, update_to):
+        """先读完本批文件再更新。首次读取也支持追加模式。"""
+        current_data = getattr(self, attribute)
+        if update_to and current_data is not None:
+            current_data.update(new_data)
+        else:
+            setattr(self, attribute, new_data)
+
     # 1 TXT 文件的读取
     def read_txt(self, txt_path: Optional[str] = None, file_pattern: Optional[str] = None,
                  x_label: str = None, y_label: str = None, increasing_order: Optional[int] = None,
@@ -2898,7 +2967,7 @@ class Manager(Optimizer):
         :param swap_column: (bool) 交换第一列和第二列，默认为 False，表示不交换
 
         # read_txt() 相关参数 (2)
-        :param delimiter: (str) TXT 文件中的分割符，用以分列
+        :param delimiter: (str) TXT 列分隔正则；默认匹配一个或多个空白字符
         :param columns_txt: (list) TXT 文件所用的列，以 0 开头
 
         # 临时变量 (1)
@@ -2913,262 +2982,46 @@ class Manager(Optimizer):
                    dtype:         object
         """
 
-        # 检查赋值 (9)
-        if True:
+        option = self._reader_option
+        txt_path = option(txt_path, self.txt_path)
+        files = self._input_files(txt_path, '.txt', option(file_pattern, self.file_pattern, r'.*'), 'read_txt')
+        x_label = option(x_label, self.x_label)
+        y_label = option(y_label, self.y_label)
+        increasing_order = option(increasing_order, self.increasing_order)
+        delete_nan = option(delete_nan, self.delete_nan, False)
+        swap_column = option(swap_column, self.swap_column, False)
+        columns_txt = option(columns_txt, self.columns_txt, [0, 1])
 
-            if txt_path is not None:
-                txt_path = txt_path
-            elif self.txt_path is not None:
-                txt_path = self.txt_path
-            else:
-                class_name = self.__class__.__name__  # 获取类名
-                method_name = inspect.currentframe().f_code.co_name  # 获取方法名
-                raise ValueError(f"\033[95mIn {method_name} of {class_name}\033[0m, "
-                                 f"No task path input provided.")
+        # 连续空格或制表符视为一个分隔符；显式传入的分隔符仍按原来的正则规则处理。
+        separator = re.compile(option(delimiter, self.delimiter, r'\s+'))
+        numeric_start = re.compile(r'^\s*[+-]?(?:\d|\.\d)')
+        data_dic = {}
+        for path in files:
+            # 先尝试 UTF-8（支持 BOM），旧仪器导出文件再用 chardet 检测编码。
+            raw = path.read_bytes()
+            try:
+                text = raw.decode('utf-8-sig')
+            except UnicodeDecodeError:
+                encoding = chardet.detect(raw)['encoding']
+                if not encoding:
+                    raise ValueError(f"{path}: 无法识别 TXT 文件编码") from None
+                text = raw.decode(encoding)
 
-            if file_pattern is not None:
-                file_pattern = file_pattern
-            elif self.file_pattern is not None:
-                file_pattern = self.file_pattern
-            else:
-                file_pattern = r'.*'
+            # 忽略说明和表头，只拆分以数字开头的数据行。
+            rows = [separator.split(line.strip()) for line in text.splitlines() if numeric_start.match(line)]
+            if not rows:
+                raise ValueError(f"{path}: 未找到以数字开头的 TXT 数据行")
+            frame = pd.DataFrame(rows)
+            try:
+                frame = frame.iloc[:, columns_txt]
+            except IndexError as exc:
+                raise ValueError(f"{path}: TXT 数据列不足或列索引超出范围：{columns_txt}") from exc
+            data_dic[path.stem] = self._format_read_table(
+                frame, path, x_label, y_label, delete_nan, swap_column, increasing_order
+            )
 
-            if x_label is not None:
-                x_label = x_label
-            elif self.x_label is not None:
-                x_label = self.x_label
-            else:
-                x_label = None
-
-            if y_label is not None:
-                y_label = y_label
-            elif self.y_label is not None:
-                y_label = self.y_label
-            else:
-                y_label = None
-
-            if increasing_order is not None:
-                increasing_order = increasing_order
-            elif self.increasing_order is not None:
-                increasing_order = self.increasing_order
-            else:
-                increasing_order = None
-
-            if delete_nan is not None:
-                delete_nan = delete_nan
-            elif self.delete_nan is not None:
-                delete_nan = self.delete_nan
-            else:
-                delete_nan = False
-
-            if swap_column is not None:
-                swap_column = swap_column
-            elif self.swap_column is not None:
-                swap_column = self.swap_column
-            else:
-                swap_column = False
-
-            if delimiter is not None:
-                delimiter = delimiter
-            elif self.delimiter is not None:
-                delimiter = self.delimiter
-            else:
-                delimiter = r' '
-
-            if columns_txt is not None:
-                columns_txt = columns_txt
-            elif self.delimiter is not None:
-                columns_txt = self.columns_txt
-            else:
-                columns_txt = [0, 1]
-
-            if update_to is not None:
-                update_to = update_to
-            else:
-                update_to = False
-
-        # 检查路径是否是绝对路径
-        if not os.path.isabs(txt_path):
-            # 如果是相对路径，则将其转换为绝对路径
-            txt_path = os.path.abspath(txt_path)
-
-        # 收到的 txt_path 为 TXT 文件路径的情况
-        if os.path.isfile(txt_path) and (txt_path.endswith('.txt') or txt_path.endswith('.TXT')):
-
-            # 检查 TXT 文件的编码类型
-            with open(txt_path, 'rb') as f:
-
-                # 获取文件的编码类型
-                result = chardet.detect(f.read())
-                encoding = result['encoding']
-
-            # 打开 TXT 文件
-            with open(txt_path, 'r', encoding=encoding) as f:
-                lines = f.readlines()  # 读取 TXT 文件
-
-            # 找到有效行
-            pattern = re.compile(pattern=r'\s*-?\d+(\.\d+)?')  # 空格开头，匹配带正负号的小数数字
-            valid_lines = [line for line in lines if pattern.match(line)]  # 运用正则表达式找到以数字开头的行
-            # 将读取到的为 DataFrame 数据
-            data_df = pd.DataFrame([re.split(delimiter, line.strip()) for line in valid_lines])
-
-            # 只保留需要留下的列
-            data_df = data_df.iloc[:, columns_txt]  # 默认为前两列
-
-            if delete_nan:
-                data_df = data_df.dropna(how='all')  # 删除一行中全部是 NaN 值的行
-                data_df = data_df.dropna(axis=1, how='all')  # 删除一列中全部是 NaN 值的列
-
-            # 更改分割符和列索引的名称
-            if x_label is not None:
-                data_df = data_df.rename(columns={data_df.columns[0]: x_label})
-            if y_label is not None:
-                data_df = data_df.rename(columns={data_df.columns[1]: y_label})
-
-            # 获取所有列的名字
-            columns = data_df.columns
-            # 创建一个字典，所有列都设置为 float，除了 self.Category_Index 列
-            convert_dict = {}
-
-            for col in columns:
-                if col == self.Category_Index:
-                    convert_dict[col] = str
-                else:
-                    try:
-                        # 尝试将每一列转换为 float
-                        data_df[col].astype(float)
-                        convert_dict[col] = float
-                    except ValueError:
-                        convert_dict[col] = str
-
-            # 应用astype()，传递字典
-            data_df = data_df.astype(convert_dict)
-
-            # 交换第一列和第二列
-            if swap_column:
-
-                # 保存原始列名
-                col1_name = data_df.columns[0]  # 第一列的名称
-                col2_name = data_df.columns[1]  # 第二列的名称
-
-                # 交换列数据
-                data_df[col1_name], data_df[col2_name] = data_df[col2_name].copy(), data_df[col1_name].copy()
-
-                # 重新命名列
-                data_df.rename(columns={col1_name: col2_name, col2_name: col1_name}, inplace=True)
-
-            if increasing_order is not None:
-
-                # 重新排序并重新设置行索引
-                data_df = data_df.sort_values(by=data_df.columns[increasing_order])
-                data_df.reset_index(drop=True, inplace=True)
-
-            # 返回该 TXT 文件的 dict，key 为文件名，value 为 DataFrame (该文件的有效数据)
-            data_dic = {re.match(pattern=r'(\.?\/.*\/)(?P<name>[^\/]+)\..*$', string=txt_path).group('name'): data_df}
-
-            # 是否更新
-            if not update_to:
-                self.data_dic = data_dic  # 将得到的数据的 dict 传给 self.data_dic
-            else:
-                self.data_dic.update(data_dic)  # 将得到的数据的 dict 更新至 self.data_dic
-
-            return data_dic
-
-        # 收到的 txt_path 为 TXT 文件目录路径的情况
-        elif os.path.isdir(txt_path):
-
-            # 创造一个空的 dict 以存储数据
-            data_dic = {}
-            for file in os.listdir(txt_path):
-                file_path = os.path.join(txt_path, file)  # 目录下所有的文件的路径
-                if re.search(file_pattern, file) and (file_path.endswith('.txt') or file_path.endswith('.TXT')):
-
-                    # 检查 TXT 文件的编码类型
-                    with open(file_path, 'rb') as f:
-
-                        # 获取文件的编码类型
-                        result = chardet.detect(f.read())
-                        encoding = result['encoding']
-
-                    with open(file_path, 'r', encoding=encoding) as f:
-                        lines = f.readlines()  # 读取 TXT 文件
-
-                    # 找到有效行
-                    pattern = re.compile(pattern=r'\s*-?\d+(\.\d+)?')  # 空格开头，匹配带正负号的小数数字
-                    valid_lines = [line for line in lines if pattern.match(line)]  # 运用正则表达式找到以数字开头的行
-                    # 从有效行创建 DataFrame
-                    data_df = pd.DataFrame([re.split(delimiter, line.strip()) for line in valid_lines])
-
-                    # 只保留需要留下的列
-                    data_df = data_df.iloc[:, columns_txt]  # 默认为前两列
-
-                    if delete_nan:
-                        data_df = data_df.dropna(how='all')  # 删除一行中全部是 NaN 值的行
-                        data_df = data_df.dropna(axis=1, how='all')  # 删除一列中全部是 NaN 值的列
-
-                    # 更改分割符和列索引的名称
-                    if x_label is not None:
-                        data_df = data_df.rename(columns={data_df.columns[0]: x_label})
-                    if y_label is not None:
-                        data_df = data_df.rename(columns={data_df.columns[1]: y_label})
-
-                    # 获取所有列的名字
-                    columns = data_df.columns
-                    # 创建一个字典，所有列都设置为 float，除了 self.Category_Index 列
-                    convert_dict = {}
-
-                    for col in columns:
-                        if col == self.Category_Index:
-                            convert_dict[col] = str
-                        else:
-                            try:
-                                # 尝试将每一列转换为 float
-                                data_df[col].astype(float)
-                                convert_dict[col] = float
-                            except ValueError:
-                                convert_dict[col] = str
-
-                    # 应用astype()，传递字典
-                    data_df = data_df.astype(convert_dict)
-
-                    # 交换第一列和第二列
-                    if swap_column:
-
-                        # 保存原始列名
-                        col1_name = data_df.columns[0]  # 第一列的名称
-                        col2_name = data_df.columns[1]  # 第二列的名称
-
-                        # 交换列数据
-                        data_df[col1_name], data_df[col2_name] = data_df[col2_name].copy(), data_df[col1_name].copy()
-
-                        # 重新命名列
-                        data_df.rename(columns={col1_name: col2_name, col2_name: col1_name}, inplace=True)
-
-                    if increasing_order is not None:
-
-                        # 重新排序并重新设置行索引
-                        data_df = data_df.sort_values(by=data_df.columns[increasing_order])
-                        data_df.reset_index(drop=True, inplace=True)
-
-                    # 返回该 TXT 文件的 dict，key 为文件名，value 为 DataFrame (该文件的有效数据)
-                    data_dic[re.match(pattern=r'(\.?\/.*\/)(?P<name>[^\/]+)\..*$',
-                                      string=file_path).group('name')] = data_df
-
-            # 是否更新
-            if not update_to:
-                self.data_dic = data_dic  # 将得到的数据的 dict 传给 self.data_dic
-            else:
-                self.data_dic.update(data_dic)  # 将得到的数据的 dict 更新至 self.data_dic
-
-            return data_dic
-
-        # 不为以上情况时报错
-        else:
-            # 如果给定的路径既不是一个文件，也不是一个目录，则引发值错误异常并给出错误提示
-            class_name = self.__class__.__name__  # 获取类名
-            method_name = inspect.currentframe().f_code.co_name  # 获取方法名
-            raise ValueError(f"\033[95mIn {method_name} of {class_name}\033[0m, "
-                             f"Invalid txt_path: {txt_path}")
+        self._store_read_data('data_dic', data_dic, update_to)
+        return data_dic
 
     # 2 Excel 文件的读取
     def read_excel(self, excel_path: Optional[str] = None, file_pattern: Optional[str] = None,
@@ -3212,251 +3065,30 @@ class Manager(Optimizer):
                    dtype:         object
         """
 
-        # 检查赋值 (12)
-        if True:
+        option = self._reader_option
+        excel_path = option(excel_path, self.excel_path)
+        files = self._input_files(excel_path, '.xlsx', option(file_pattern, self.file_pattern, r'.*'), 'read_excel')
+        x_label = option(x_label, self.x_label)
+        y_label = option(y_label, self.y_label)
+        increasing_order = option(increasing_order, self.increasing_order)
+        delete_nan = option(delete_nan, self.delete_nan, False)
+        swap_column = option(swap_column, self.swap_column, False)
+        sheet = option(sheet, self.sheet, 0)
+        header = option(header, self.header, 0)
+        index = option(index, self.index)
+        columns_excel = option(columns_excel, self.columns_excel)
+        rows_excel = option(rows_excel, self.rows_excel)
 
-            if excel_path is not None:
-                excel_path = excel_path
-            elif self.excel_path is not None:
-                excel_path = self.excel_path
-            else:
-                class_name = self.__class__.__name__  # 获取类名
-                method_name = inspect.currentframe().f_code.co_name  # 获取方法名
-                raise ValueError(f"\033[95mIn {method_name} of {class_name}\033[0m, "
-                                 f"No task path input provided.")
+        data_dic = {}
+        for path in files:
+            frame = pd.read_excel(path, sheet_name=sheet, header=header, index_col=index,
+                                  usecols=columns_excel, nrows=rows_excel)
+            frame = self._format_read_table(frame, path, x_label, y_label, delete_nan, swap_column, increasing_order)
+            # 保持旧版 Excel 接口：工作表行索引只用于读入定位，返回结果统一使用从 0 开始的行号。
+            data_dic[path.stem] = frame.reset_index(drop=True)
 
-            if file_pattern is not None:
-                file_pattern = file_pattern
-            elif self.file_pattern is not None:
-                file_pattern = self.file_pattern
-            else:
-                file_pattern = r'.*'
-
-            if x_label is not None:
-                x_label = x_label
-            elif self.x_label is not None:
-                x_label = self.x_label
-            else:
-                x_label = None
-
-            if y_label is not None:
-                y_label = y_label
-            elif self.y_label is not None:
-                y_label = self.y_label
-            else:
-                y_label = None
-
-            if increasing_order is not None:
-                increasing_order = increasing_order
-            elif self.increasing_order is not None:
-                increasing_order = self.increasing_order
-            else:
-                increasing_order = None
-
-            if delete_nan is not None:
-                delete_nan = delete_nan
-            elif self.delete_nan is not None:
-                delete_nan = self.delete_nan
-            else:
-                delete_nan = None
-
-            if swap_column is not None:
-                swap_column = swap_column
-            elif self.swap_column is not None:
-                swap_column = self.swap_column
-            else:
-                swap_column = None
-
-            if sheet is not None:
-                sheet = sheet
-            elif self.sheet is not None:
-                sheet = self.sheet
-            else:
-                sheet = 0
-
-            if header is not None:
-                header = header
-            elif self.header is not None:
-                header = self.header
-            else:
-                header = 0
-
-            if index is not None:
-                index = index
-            elif self.index is not None:
-                index = self.index
-            else:
-                index = None
-
-            if columns_excel is not None:
-                columns_excel = columns_excel
-            elif self.columns_excel is not None:
-                columns_excel = self.columns_excel
-            else:
-                columns_excel = None
-
-            if rows_excel is not None:
-                rows_excel = rows_excel
-            elif self.rows_excel is not None:
-                rows_excel = self.rows_excel
-            else:
-                rows_excel = None
-
-            if update_to is not None:
-                update_to = update_to
-            else:
-                update_to = False
-
-        # 检查路径是否是绝对路径
-        if not os.path.isabs(excel_path):
-            # 如果是相对路径，则将其转换为绝对路径
-            excel_path = os.path.abspath(excel_path)
-
-        # 收到的 excel_path 为 Excel 文件路径的情况
-        if os.path.isfile(excel_path) and excel_path.endswith('.xlsx'):
-            data_dic = {}
-
-            # 读取 Excel 文件并将数据赋给 data_dic
-            data_df = pd.read_excel(excel_path, sheet_name=sheet, header=header, index_col=index,
-                                    usecols=columns_excel, nrows=rows_excel)
-
-            if delete_nan:
-                data_df = data_df.dropna(how='all')  # 删除一行中全部是 NaN 值的行
-                data_df = data_df.dropna(axis=1, how='all')  # 删除一列中全部是 NaN 值的列
-
-            # 更改分割符和列索引的名称
-            if x_label is not None:
-                data_df = data_df.rename(columns={data_df.columns[0]: x_label})
-            if y_label is not None:
-                data_df = data_df.rename(columns={data_df.columns[1]: y_label})
-
-            # 获取所有列的名字
-            columns = data_df.columns
-            # 创建一个字典，所有列都设置为 float，除了 self.Category_Index 列
-            convert_dict = {}
-
-            for col in columns:
-                if col == self.Category_Index:
-                    convert_dict[col] = str
-                else:
-                    try:
-                        # 尝试将每一列转换为 float
-                        data_df[col].astype(float)
-                        convert_dict[col] = float
-                    except ValueError:
-                        convert_dict[col] = str
-
-            # 应用astype()，传递字典
-            data_df = data_df.astype(convert_dict)
-
-            # 交换第一列和第二列
-            if swap_column:
-
-                # 保存原始列名
-                col1_name = data_df.columns[0]  # 第一列的名称
-                col2_name = data_df.columns[1]  # 第二列的名称
-
-                # 交换列数据
-                data_df[col1_name], data_df[col2_name] = data_df[col2_name].copy(), data_df[col1_name].copy()
-
-                # 重新命名列
-                data_df.rename(columns={col1_name: col2_name, col2_name: col1_name}, inplace=True)
-
-            if increasing_order is not None:
-                # 重新排序并重新设置行索引
-                data_df = data_df.sort_values(by=data_df.columns[increasing_order])
-            data_df.reset_index(drop=True, inplace=True)
-
-            # 返回该 Excel 文件的 dict，key 为文件名，value 为 DataFrame (该文件的有效数据)
-            data_dic[re.match(pattern=r'(\.?\/.*\/)(?P<name>[^\/]+)\..*$', string=excel_path).group('name')] = data_df
-
-            # 是否更新
-            if not update_to:
-                self.data_dic = data_dic  # 将得到的数据的 dict 传给 self.data_dic
-            else:
-                self.data_dic.update(data_dic)  # 将得到的数据的 dict 更新至 self.data_dic
-
-            return data_dic
-
-        # 收到的 excel_path 为 Excel 文件目录路径的情况
-        elif os.path.isdir(excel_path):
-
-            # 创造一个空的 dict 以存储数据
-            data_dic = {}
-            for file in os.listdir(excel_path):
-                file_path = os.path.join(excel_path, file)  # 目录下所有文件的路径
-
-                if re.search(file_pattern, file) and file_path.endswith('.xlsx'):
-
-                    # 读取 Excel 文件并将数据赋给 data_dic
-                    data_df = pd.read_excel(file_path, sheet_name=sheet, header=header, index_col=index,
-                                            usecols=columns_excel, nrows=rows_excel)
-
-                    if delete_nan:
-                        data_df = data_df.dropna(how='all')  # 删除一行中全部是 NaN 值的行
-                        data_df = data_df.dropna(axis=1, how='all')  # 删除一列中全部是 NaN 值的列
-
-                    # 更改分割符和列索引的名称
-                    if x_label is not None:
-                        data_df = data_df.rename(columns={data_df.columns[0]: x_label})
-                    if y_label is not None:
-                        data_df = data_df.rename(columns={data_df.columns[1]: y_label})
-
-                    # 获取所有列的名字
-                    columns = data_df.columns
-                    # 创建一个字典，所有列都设置为 float，除了 self.Category_Index 列
-                    convert_dict = {}
-
-                    for col in columns:
-                        if col == self.Category_Index:
-                            convert_dict[col] = str
-                        else:
-                            try:
-                                # 尝试将每一列转换为 float
-                                data_df[col].astype(float)
-                                convert_dict[col] = float
-                            except ValueError:
-                                convert_dict[col] = str
-
-                    # 应用astype()，传递字典
-                    data_df = data_df.astype(convert_dict)
-
-                    # 交换第一列和第二列
-                    if swap_column:
-                        
-                        # 保存原始列名
-                        col1_name = data_df.columns[0]  # 第一列的名称
-                        col2_name = data_df.columns[1]  # 第二列的名称
-
-                        # 交换列数据
-                        data_df[col1_name], data_df[col2_name] = data_df[col2_name].copy(), data_df[col1_name].copy()
-
-                        # 重新命名列
-                        data_df.rename(columns={col1_name: col2_name, col2_name: col1_name}, inplace=True)
-
-                    if increasing_order is not None:
-                        # 重新排序并重新设置行索引
-                        data_df = data_df.sort_values(by=data_df.columns[increasing_order])
-                    data_df.reset_index(drop=True, inplace=True)
-
-                    # 返回该 Excel 文件的 dict，key 为文件名，value 为 DataFrame (该文件的有效数据)
-                    data_dic[re.match(pattern=r'(\.?\/.*\/)(?P<name>[^\/]+)\..*$',
-                                      string=file_path).group('name')] = data_df
-
-            # 是否更新
-            if not update_to:
-                self.data_dic = data_dic  # 将得到的数据的 dict 传给 self.data_dic
-            else:
-                self.data_dic.update(data_dic)  # 将得到的数据的 dict 更新至 self.data_dic
-
-            return data_dic
-
-        # 不为以上情况时报错
-        else:
-            # 如果给定的路径既不是一个文件，也不是一个目录，则引发值错误异常并给出错误提示
-            class_name = self.__class__.__name__  # 获取类名
-            method_name = inspect.currentframe().f_code.co_name  # 获取方法名
-            raise ValueError(f"\033[95mIn {method_name} of {class_name}\033[0m, Invalid excel_path: {excel_path}")
+        self._store_read_data('data_dic', data_dic, update_to)
+        return data_dic
 
     # 3 读取 JSON 文件的读取
     def read_json(self, keyword: Optional[str] = None, json_path: Optional[str] = None,
@@ -3604,6 +3236,7 @@ class Manager(Optimizer):
                 # 如果是相对路径，则将其转换为绝对路径
                 json_path = os.path.abspath(json_path)
 
+            json_path = os.fspath(json_path)
             # json_path 是目录的情况
             if os.path.isdir(json_path):
 
@@ -3698,15 +3331,10 @@ class Manager(Optimizer):
                 raise ValueError(f"\033[95mIn {method_name} of {class_name}\033[0m, "
                                  f"json_path is not a path to a JSON file or folder.")
 
-        # 是否更新
-        if not update_to:
-            self.data_dic = data_dic  # 将得到的数据的 dict 传给 self.data_dic，下同
-            self.key_point_dic = key_point_dic
-            self.sampled_dic = sampled_dic
-        else:
-            self.data_dic.update(data_dic)  # 将得到的数据的 dict 更新至 self.data_dic，下同
-            self.key_point_dic.update(key_point_dic)
-            self.sampled_dic.update(sampled_dic)
+        # 三份结果独立初始化，避免在首次追加时对 None 调用 update。
+        self._store_read_data('data_dic', data_dic, update_to)
+        self._store_read_data('key_point_dic', key_point_dic, update_to)
+        self._store_read_data('sampled_dic', sampled_dic, update_to)
 
         return data_dic, key_point_dic, sampled_dic
 
@@ -3805,8 +3433,8 @@ class Manager(Optimizer):
                         full_file_path = os.path.join(save_path, file_name)  # 更新完整的文件路径
 
                 # 打开一个文件用于写入
-                with open(full_file_path, 'w') as file:
-                    # 写入文件的标题
+                with open(full_file_path, 'w', encoding='utf-8') as file:
+                    # 固定使用 UTF-8，跨平台保留样品名与备注中的中文
                     current_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')  # 获取当前时间
                     file.write('Title: ' + title + '\n')  # 写入文件标题
                     file.write('Keyword: ' + keyword + '\n')  # 写入文件类型
@@ -6334,11 +5962,12 @@ class Module(Optimizer):
                  # 接收的参数
                  data_dic: Optional[dict] = None, data_df: Optional[DataFrame] = None,
                  title: Optional[str] = None, x_list: Optional[list] = None, y_list: Optional[list] = None,
-                 x_label: str = None, y_label: str = None):
+                 x_label: str = None, y_label: str = None, english_font: Optional[str] = None,
+                 chinese_font: Optional[str] = None):
 
-        # 超类初始化
+        # Magic 的继承顺序为 Manager → Module → Optimizer；字体参数需继续向下传递。
         super().__init__(data_dic=data_dic, data_df=data_df, title=title, x_list=x_list, y_list=y_list,
-                         x_label=x_label, y_label=y_label)  # 数据初始化时自动完成数据分配
+                         x_label=x_label, y_label=y_label, english_font=english_font, chinese_font=chinese_font)
 
         # 数据初始化分配
         if type(self) == Module:  # 当 self 为 Module 的直接实例时为真
@@ -7527,9 +7156,9 @@ class Magic(Manager, Module):
 
             data_df = copy.deepcopy(data_df)
 
-            # 加权的 dict
+            # 按当前样品名取权重；未提供该样品的权重时不加权
             if weight_dic is not None:
-                weight = weight_dic['title']
+                weight = weight_dic.get(title)
             else:
                 weight = None
 
@@ -7552,7 +7181,7 @@ class Magic(Manager, Module):
                 class_name = self.__class__.__name__  # 获取类名
                 method_name = inspect.currentframe().f_code.co_name  # 获取方法名
                 raise ValueError(f"\033[95mIn {method_name} of {class_name}\033[0m, "
-                                 f"The length of weight_list for '{title}' ({len(weight_list)}) does not match "
+                                 f"The length of weight_list for '{title}' ({len(weight)}) does not match "
                                  f"the data length ({len(x_section)}).")
 
             # 使用 UnivariateSpline 进行曲线拟合
